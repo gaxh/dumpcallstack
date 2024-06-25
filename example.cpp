@@ -22,8 +22,7 @@ bool BeforeDumpFunction() {
 }
 
 void AfterDumpFunction() {
-    WriteError("AFTER DUMP\n");
-}
+    WriteError("AFTER DUMP\n"); }
 
 int Sigaction(int sig, const struct sigaction *act, struct sigaction *oldact) {
     return sigaction(sig, act, oldact);

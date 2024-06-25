@@ -5,10 +5,15 @@
 #include <string.h>
 #include <signal.h>
 #include <pthread.h>
+#include <stdarg.h>
 
 #include <sys/types.h>
 #include <unistd.h>
 #include <execinfo.h>
+
+extern "C" {
+#include "snprintfs.h"
+}
 
 #define WRITE(fd, st, sz) do { if(write(fd, st, sz)) {} } while(0)
 
@@ -24,46 +29,12 @@ void StaticStringReset(StaticStringView *sv, size_t sz = 0) {
     sv->sz = sz;
 }
 
-void StaticStringAppendUnsignedLong(StaticStringView *sv, unsigned long v, unsigned base = 10u) {
-    if(v == 0) {
-        if(sv->sz < sv->cap) {
-            sv->buffer[sv->sz] = '0';
-            ++sv->sz;
-        }
-        return;
-    }
-
-    static constexpr char KeyNameMap[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-
-    if(base == 0 || base >= 36u) {
-        return;
-    }
-
-    size_t begin = sv->sz;
-    size_t end = sv->sz;
-
-    while(v != 0 && end < sv->cap) {
-        sv->buffer[end] = KeyNameMap[v % base];
-        ++end;
-        v /= base;
-    }
-
-    sv->sz = end;
-
-    while((begin != end) && (begin != (--end))) {
-        auto tmp = sv->buffer[begin];
-        sv->buffer[begin] = sv->buffer[end];
-        sv->buffer[end] = tmp;
-        ++begin;
-    }
-}
-
-void StaticStringAppendString(StaticStringView *sv, const char *v) {
-    while(sv->sz < sv->cap && v[0] != '\0') {
-        sv->buffer[sv->sz] = v[0];
-        ++sv->sz;
-        ++v;
-    }
+void StaticStringAppendFormat(StaticStringView *sv, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    size_t written_sz = vsnprintfs(sv->buffer + sv->sz, sv->cap - sv->sz, format, args);
+    va_end(args);
+    sv->sz += written_sz;
 }
 
 static SignalHandlerConfigs s_configs;
@@ -95,11 +66,7 @@ void AppendCallstackDebugInfo(StaticStringView *sv, void *address, pid_t pid) {
 
     // cmd: eu-addr2line '%p' --pid=%lu
     // param: address, pid
-    StaticStringAppendString(sv, "eu-addr2line '0x");
-    StaticStringAppendUnsignedLong(sv, (unsigned long)address, 16u);
-    StaticStringAppendString(sv, "' --pid=");
-    StaticStringAppendUnsignedLong(sv, (unsigned long)pid);
-    sv->buffer[sv->sz] = '\0';
+    StaticStringAppendFormat(sv, "eu-addr2line '%p' --pid=%ld", address, (long)pid);
 
     fp = popen(sv->buffer + sz_restore, "r");
     if(!fp) {
@@ -108,17 +75,16 @@ void AppendCallstackDebugInfo(StaticStringView *sv, void *address, pid_t pid) {
 
     StaticStringReset(sv, sz_restore);
 
-    StaticStringAppendString(sv, " ");
-
     {
+        StaticStringAppendFormat(sv, " ");
+
         ssize_t read_sz = fread(sv->buffer + sv->sz, 1, sv->cap - sv->sz, fp);
 
         if(read_sz > 0) {
             sv->sz += read_sz;
-
-            while(sv->sz != 0 && sv->buffer[sv->sz - 1u] == '\n') {
-                --sv->sz;
-            }
+        }
+        while(sv->sz != 0 && (sv->buffer[sv->sz - 1u] == '\n' || sv->buffer[sv->sz - 1u] == ' ')) {
+            --sv->sz;
         }
     }
 
@@ -140,15 +106,8 @@ void DumpCallstack(int signal_number, const siginfo_t *signal_info) {
     sv.buffer = line_buffer;
     sv.cap = sizeof(line_buffer) - 1u;
 
-    StaticStringAppendString(&sv, "SIGNAL ");
-    StaticStringAppendUnsignedLong(&sv, (unsigned long)signal_number);
-    StaticStringAppendString(&sv, " (ADDR 0x");
-    StaticStringAppendUnsignedLong(&sv, (unsigned long)signal_info->si_addr, 16u);
-    StaticStringAppendString(&sv, ") received by PID ");
-    StaticStringAppendUnsignedLong(&sv, (unsigned long)pid);
-    StaticStringAppendString(&sv, " from PID ");
-    StaticStringAppendUnsignedLong(&sv, (unsigned long)signal_info->si_pid);
-    StaticStringAppendString(&sv, ", call stack:");
+    StaticStringAppendFormat(&sv, "SIGNAL %d (ADDR %p) received by PID %ld from PID %ld, call stack:",
+            signal_number, signal_info->si_addr, (long)pid, (long)signal_info->si_pid);
 
     dump_fn(sv.buffer, sv.sz);
 
@@ -162,8 +121,7 @@ void DumpCallstack(int signal_number, const siginfo_t *signal_info) {
     for(int i = 0; i < depth; ++i) {
         StaticStringReset(&sv);
 
-        StaticStringAppendString(&sv, "@\t");
-        StaticStringAppendString(&sv, symbols[i]);
+        StaticStringAppendFormat(&sv, "@\t %s", symbols[i]);
 
         if(s_configs.dump_debug_info) {
             AppendCallstackDebugInfo(&sv, stack_buffer[i], pid);
